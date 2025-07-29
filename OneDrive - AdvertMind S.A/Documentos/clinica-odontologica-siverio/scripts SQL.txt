@@ -1,0 +1,351 @@
+-- =========================
+-- SCRIPT COMPLETO - CLINICA ODONTOLOGICA
+-- Base de datos, objetos y datos
+-- =========================
+
+-- =========================
+-- CREACION DE BASE DE DATOS Y TABLAS
+-- =========================
+
+CREATE DATABASE IF NOT EXISTS clinica_odontologica;
+USE clinica_odontologica;
+
+-- Tabla Paciente
+CREATE TABLE IF NOT EXISTS Paciente (
+    ID_Paciente INT AUTO_INCREMENT PRIMARY KEY,
+    Nombre VARCHAR(100) NOT NULL,
+    Apellido VARCHAR(100) NOT NULL,
+    Cedula VARCHAR(20) UNIQUE NOT NULL,
+    Telefono VARCHAR(20),
+    Direccion VARCHAR(150),
+    Fecha_Nacimiento DATE
+);
+
+-- Tabla Doctor
+CREATE TABLE IF NOT EXISTS Doctor (
+    ID_Doctor INT AUTO_INCREMENT PRIMARY KEY,
+    Nombre VARCHAR(100) NOT NULL,
+    Apellido VARCHAR(100) NOT NULL,
+    Cedula_Profesional VARCHAR(30) UNIQUE NOT NULL,
+    Especialidad VARCHAR(50)
+);
+
+-- Tabla Tratamiento
+CREATE TABLE IF NOT EXISTS Tratamiento (
+    ID_Tratamiento INT AUTO_INCREMENT PRIMARY KEY,
+    Nombre VARCHAR(100) NOT NULL,
+    Descripcion TEXT,
+    Costo DECIMAL(10,2) NOT NULL
+);
+
+-- Tabla Cita
+CREATE TABLE IF NOT EXISTS Cita (
+    ID_Cita INT AUTO_INCREMENT PRIMARY KEY,
+    ID_Paciente INT NOT NULL,
+    ID_Doctor INT NOT NULL,
+    ID_Tratamiento INT NOT NULL,
+    Fecha DATE NOT NULL,
+    Hora TIME NOT NULL,
+    Motivo VARCHAR(255),
+    FOREIGN KEY (ID_Paciente) REFERENCES Paciente(ID_Paciente) ON DELETE CASCADE,
+    FOREIGN KEY (ID_Doctor) REFERENCES Doctor(ID_Doctor) ON DELETE CASCADE,
+    FOREIGN KEY (ID_Tratamiento) REFERENCES Tratamiento(ID_Tratamiento) ON DELETE RESTRICT
+);
+
+-- Indice para evitar doble cita del mismo paciente a la misma hora
+ALTER TABLE Cita ADD UNIQUE KEY uniq_cita (ID_Paciente, Fecha, Hora);
+
+-- =========================
+-- VISTAS
+-- =========================
+
+CREATE OR REPLACE VIEW Vista_Paciente_Cita AS
+SELECT p.ID_Paciente, p.Nombre AS NombrePaciente, p.Apellido AS ApellidoPaciente, 
+       c.ID_Cita, c.Fecha, c.Hora, c.Motivo
+FROM Paciente p
+JOIN Cita c ON p.ID_Paciente = c.ID_Paciente;
+
+CREATE OR REPLACE VIEW Vista_Doctor_Tratamiento AS
+SELECT d.ID_Doctor, d.Nombre AS NombreDoctor, d.Apellido AS ApellidoDoctor, 
+       t.Nombre AS Tratamiento, c.ID_Cita, p.Nombre AS NombrePaciente
+FROM Doctor d
+JOIN Cita c ON d.ID_Doctor = c.ID_Doctor
+JOIN Tratamiento t ON c.ID_Tratamiento = t.ID_Tratamiento
+JOIN Paciente p ON c.ID_Paciente = p.ID_Paciente;
+
+CREATE OR REPLACE VIEW Vista_Citas_Proximas AS
+SELECT c.ID_Cita, c.Fecha, c.Hora, p.Nombre AS Paciente, d.Nombre AS Doctor
+FROM Cita c
+JOIN Paciente p ON c.ID_Paciente = p.ID_Paciente
+JOIN Doctor d ON c.ID_Doctor = d.ID_Doctor
+WHERE c.Fecha >= CURDATE()
+ORDER BY c.Fecha, c.Hora;
+
+CREATE OR REPLACE VIEW Vista_Tratamientos_Mas_Caros AS
+SELECT *
+FROM Tratamiento
+WHERE Costo > (SELECT AVG(Costo) FROM Tratamiento);
+
+CREATE OR REPLACE VIEW Vista_Resumen_Citas AS
+SELECT d.ID_Doctor, d.Nombre, d.Apellido, COUNT(c.ID_Cita) AS TotalCitas
+FROM Doctor d
+LEFT JOIN Cita c ON d.ID_Doctor = c.ID_Doctor
+GROUP BY d.ID_Doctor, d.Nombre, d.Apellido
+ORDER BY TotalCitas DESC;
+
+-- =========================
+-- FUNCIONES
+-- =========================
+
+DELIMITER $$
+
+DROP FUNCTION IF EXISTS fn_CalcularEdad$$
+CREATE FUNCTION fn_CalcularEdad(fecha_nac DATE) RETURNS INT
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    RETURN TIMESTAMPDIFF(YEAR, fecha_nac, CURDATE());
+END$$
+
+DROP FUNCTION IF EXISTS fn_CostoTotalPaciente$$
+CREATE FUNCTION fn_CostoTotalPaciente(paciente_id INT) RETURNS DECIMAL(10,2)
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    DECLARE total DECIMAL(10,2);
+    SELECT IFNULL(SUM(t.Costo),0) INTO total
+    FROM Cita c
+    JOIN Tratamiento t ON c.ID_Tratamiento = t.ID_Tratamiento
+    WHERE c.ID_Paciente = paciente_id;
+    RETURN total;
+END$$
+
+DELIMITER ;
+
+-- =========================
+-- PROCEDIMIENTOS ALMACENADOS
+-- =========================
+
+DELIMITER $$
+
+DROP PROCEDURE IF EXISTS sp_AgregarCita$$
+CREATE PROCEDURE sp_AgregarCita(
+    IN p_fecha DATE,
+    IN p_hora TIME,
+    IN p_id_paciente INT,
+    IN p_id_doctor INT,
+    IN p_id_tratamiento INT,
+    IN p_motivo VARCHAR(255)
+)
+BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+    
+    START TRANSACTION;
+    INSERT INTO Cita (Fecha, Hora, ID_Paciente, ID_Doctor, ID_Tratamiento, Motivo)
+    VALUES (p_fecha, p_hora, p_id_paciente, p_id_doctor, p_id_tratamiento, p_motivo);
+    COMMIT;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_ActualizarTelefonoPaciente$$
+CREATE PROCEDURE sp_ActualizarTelefonoPaciente(
+    IN p_id_paciente INT,
+    IN p_nuevo_telefono VARCHAR(20)
+)
+BEGIN
+    UPDATE Paciente
+    SET Telefono = p_nuevo_telefono
+    WHERE ID_Paciente = p_id_paciente;
+END$$
+
+-- Procedimiento que usa la funcion de edad
+DROP PROCEDURE IF EXISTS sp_ListarPacientesConEdad$$
+CREATE PROCEDURE sp_ListarPacientesConEdad()
+BEGIN
+    SELECT ID_Paciente, Nombre, Apellido, fn_CalcularEdad(Fecha_Nacimiento) AS Edad
+    FROM Paciente
+    ORDER BY Edad DESC;
+END$$
+
+DELIMITER ;
+
+-- =========================
+-- TRIGGERS
+-- =========================
+
+DELIMITER $$
+
+DROP TRIGGER IF EXISTS trg_AntesInsertarCita$$
+CREATE TRIGGER trg_AntesInsertarCita
+BEFORE INSERT ON Cita
+FOR EACH ROW
+BEGIN
+    IF (SELECT COUNT(*) FROM Paciente WHERE ID_Paciente = NEW.ID_Paciente) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El paciente no existe';
+    END IF;
+    IF (SELECT COUNT(*) FROM Doctor WHERE ID_Doctor = NEW.ID_Doctor) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El doctor no existe';
+    END IF;
+    IF (SELECT COUNT(*) FROM Tratamiento WHERE ID_Tratamiento = NEW.ID_Tratamiento) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El tratamiento no existe';
+    END IF;
+END$$
+
+DROP TRIGGER IF EXISTS trg_DespuesEliminarPaciente$$
+CREATE TRIGGER trg_DespuesEliminarPaciente
+AFTER DELETE ON Paciente
+FOR EACH ROW
+BEGIN
+    -- Las citas se eliminan automaticamente por ON DELETE CASCADE
+    -- Aqui podrias agregar logging si fuera necesario
+END$$
+
+DELIMITER ;
+
+-- =========================
+-- INSERCION DE DATOS
+-- =========================
+
+-- Insertar Pacientes (sin cédulas duplicadas)
+INSERT INTO Paciente (Nombre, Apellido, Cedula, Telefono, Direccion, Fecha_Nacimiento) VALUES
+('Carlos', 'Soto', '111111111', '3200000000', 'Calle 1 23-45', '1990-04-10'),
+('Laura', 'Ramirez', '222222222', '3101112233', 'Carrera 8 12-34', '1985-06-20'),
+('Pedro', 'Lopez', '333333333', '3001234567', 'Avenida 5 10-20', '1992-11-15'),
+('Ana', 'Martinez', '444444444', '3012345678', 'Calle 3 45-67', '1988-02-28'),
+('Luis', 'Gomez', '555555555', '3023456789', 'Carrera 10 20-30', '1995-07-19'),
+('Sofia', 'Perez', '666666666', '3034567890', 'Avenida 7 15-25', '1993-09-23'),
+('Miguel', 'Torres', '777777777', '3045678901', 'Calle 8 50-60', '1987-12-05'),
+('Valentina', 'Diaz', '888888888', '3056789012', 'Carrera 12 34-56', '1991-03-14'),
+('Jorge', 'Mendez', '999999999', '3067890123', 'Avenida 9 22-33', '1989-05-30'),
+('Camila', 'Ruiz', '111111112', '3078901234', 'Calle 2 11-22', '1994-08-17'),
+('Daniel', 'Herrera', '222222223', '3089012345', 'Carrera 15 40-50', '1996-01-12'),
+('Isabella', 'Castro', '333333334', '3090123456', 'Avenida 12 30-40', '1997-03-25'),
+('Roberto', 'Vargas', '444444445', '3101234567', 'Calle 5 25-35', '1986-08-08'),
+('Natalia', 'Rojas', '555555556', '3112345678', 'Carrera 7 18-28', '1993-11-30'),
+('Fernando', 'Silva', '666666667', '3123456789', 'Avenida 3 45-55', '1991-06-15');
+
+-- Insertar Doctores
+INSERT INTO Doctor (Nombre, Apellido, Cedula_Profesional, Especialidad) VALUES
+('Andres', 'Perez', 'OD123456', 'Ortodoncia'),
+('Maria', 'Gomez', 'OD654321', 'Endodoncia'),
+('Juan', 'Martinez', 'OD789012', 'Protesis'),
+('Paula', 'Lopez', 'OD345678', 'Cirugia'),
+('Ricardo', 'Diaz', 'OD901234', 'Periodoncia'),
+('Carmen', 'Rodriguez', 'OD567890', 'Odontologia General'),
+('Alejandro', 'Morales', 'OD234567', 'Implantologia'),
+('Patricia', 'Jimenez', 'OD890123', 'Odontopediatria');
+
+-- Insertar Tratamientos
+INSERT INTO Tratamiento (Nombre, Descripcion, Costo) VALUES
+('Limpieza', 'Limpieza dental basica', 50000),
+('Carilla', 'Aplicacion de carilla estetica', 150000),
+('Extraccion', 'Extraccion de diente', 80000),
+('Ortodoncia', 'Colocacion de brackets', 200000),
+('Endodoncia', 'Tratamiento de conducto', 180000),
+('Protesis Fija', 'Corona dental', 250000),
+('Implante', 'Colocacion de implante dental', 800000),
+('Blanqueamiento', 'Blanqueamiento dental', 120000),
+('Empaste', 'Obturacion dental', 60000),
+('Cirugia', 'Cirugia oral menor', 300000);
+
+-- Insertar Citas
+INSERT INTO Cita (ID_Paciente, ID_Doctor, ID_Tratamiento, Fecha, Hora, Motivo) VALUES
+-- Julio 2025
+(1, 1, 1, '2025-07-15', '10:00:00', 'Revision general'),
+(2, 2, 2, '2025-07-16', '14:30:00', 'Estetica dental'),
+(3, 3, 3, '2025-07-17', '09:00:00', 'Extraccion molar'),
+(4, 4, 4, '2025-07-18', '11:00:00', 'Colocacion brackets'),
+(5, 5, 5, '2025-07-19', '12:00:00', 'Tratamiento conducto'),
+(6, 1, 1, '2025-07-20', '13:00:00', 'Control limpieza'),
+(7, 2, 2, '2025-07-21', '14:00:00', 'Carilla'),
+(8, 3, 3, '2025-07-22', '15:00:00', 'Extraccion'),
+(9, 4, 4, '2025-07-23', '16:00:00', 'Ortodoncia'),
+(10, 5, 5, '2025-07-24', '17:00:00', 'Endodoncia'),
+(1, 2, 3, '2025-07-25', '10:30:00', 'Extraccion'),
+(2, 3, 4, '2025-07-26', '11:30:00', 'Ortodoncia'),
+(3, 4, 5, '2025-07-27', '12:30:00', 'Endodoncia'),
+(4, 5, 1, '2025-07-28', '13:30:00', 'Limpieza'),
+(5, 1, 2, '2025-07-29', '14:30:00', 'Carilla'),
+
+-- Agosto 2025
+(6, 6, 6, '2025-08-01', '08:00:00', 'Colocacion corona'),
+(7, 7, 7, '2025-08-02', '09:00:00', 'Implante dental'),
+(8, 8, 8, '2025-08-03', '10:00:00', 'Blanqueamiento'),
+(9, 1, 9, '2025-08-04', '11:00:00', 'Empaste'),
+(10, 2, 10, '2025-08-05', '12:00:00', 'Cirugia'),
+(11, 3, 1, '2025-08-06', '13:00:00', 'Limpieza'),
+(12, 4, 2, '2025-08-07', '14:00:00', 'Carilla'),
+(13, 5, 3, '2025-08-08', '15:00:00', 'Extraccion'),
+(14, 6, 4, '2025-08-09', '16:00:00', 'Ortodoncia'),
+(15, 7, 5, '2025-08-10', '17:00:00', 'Endodoncia'),
+
+-- Septiembre 2025
+(1, 8, 6, '2025-09-01', '08:30:00', 'Corona'),
+(2, 1, 7, '2025-09-02', '09:30:00', 'Implante'),
+(3, 2, 8, '2025-09-03', '10:30:00', 'Blanqueamiento'),
+(4, 3, 9, '2025-09-04', '11:30:00', 'Empaste'),
+(5, 4, 10, '2025-09-05', '12:30:00', 'Cirugia'),
+(6, 5, 1, '2025-09-06', '13:30:00', 'Control'),
+(7, 6, 2, '2025-09-07', '14:30:00', 'Carilla'),
+(8, 7, 3, '2025-09-08', '15:30:00', 'Extraccion'),
+(9, 8, 4, '2025-09-09', '16:30:00', 'Ortodoncia'),
+(10, 1, 5, '2025-09-10', '17:30:00', 'Endodoncia');
+
+-- =========================
+-- CONSULTAS DE PRUEBA Y VERIFICACION
+-- =========================
+
+-- Verificacion de datos insertados
+SELECT 'Verificacion de datos insertados:' AS Mensaje;
+
+SELECT 'Total Pacientes:' AS Tipo, COUNT(*) AS Cantidad FROM Paciente
+UNION ALL
+SELECT 'Total Doctores:' AS Tipo, COUNT(*) AS Cantidad FROM Doctor
+UNION ALL
+SELECT 'Total Tratamientos:' AS Tipo, COUNT(*) AS Cantidad FROM Tratamiento
+UNION ALL
+SELECT 'Total Citas:' AS Tipo, COUNT(*) AS Cantidad FROM Cita;
+
+-- Probar la funcion de edad
+SELECT 'Prueba funcion de edad:' AS Test;
+SELECT Nombre, Apellido, fn_CalcularEdad(Fecha_Nacimiento) AS Edad FROM Paciente LIMIT 5;
+
+-- Probar el procedimiento que usa la funcion de edad
+SELECT 'Prueba procedimiento con edad:' AS Test;
+CALL sp_ListarPacientesConEdad();
+
+-- Probar vistas
+SELECT 'Prueba vista citas proximas:' AS Test;
+SELECT * FROM Vista_Citas_Proximas LIMIT 5;
+
+SELECT 'Prueba vista resumen citas:' AS Test;
+SELECT * FROM Vista_Resumen_Citas;
+
+-- Probar funcion de costo total
+SELECT 'Prueba funcion costo total paciente:' AS Test;
+SELECT Nombre, Apellido, fn_CostoTotalPaciente(ID_Paciente) AS CostoTotal FROM Paciente LIMIT 5;
+
+-- Mostrar algunos datos de ejemplo
+SELECT 'Ejemplo de Pacientes:' AS Seccion;
+SELECT ID_Paciente, Nombre, Apellido, fn_CalcularEdad(Fecha_Nacimiento) AS Edad FROM Paciente LIMIT 5;
+
+SELECT 'Ejemplo de Doctores:' AS Seccion;
+SELECT ID_Doctor, Nombre, Apellido, Especialidad FROM Doctor LIMIT 5;
+
+SELECT 'Ejemplo de Tratamientos:' AS Seccion;
+SELECT ID_Tratamiento, Nombre, Costo FROM Tratamiento ORDER BY Costo DESC LIMIT 5;
+
+SELECT 'Ejemplo de Citas:' AS Seccion;
+SELECT c.ID_Cita, p.Nombre AS Paciente, d.Nombre AS Doctor, t.Nombre AS Tratamiento, c.Fecha, c.Hora
+FROM Cita c
+JOIN Paciente p ON c.ID_Paciente = p.ID_Paciente
+JOIN Doctor d ON c.ID_Doctor = d.ID_Doctor
+JOIN Tratamiento t ON c.ID_Tratamiento = t.ID_Tratamiento
+ORDER BY c.Fecha DESC LIMIT 10;
+
+-- =========================
+-- FIN DEL SCRIPT
+-- ========================= 
