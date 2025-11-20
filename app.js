@@ -20,53 +20,55 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static('./src/public'));
 
-// Instancia de ProductManager
+// INSTANCIA ÚNICA DE ProductManager (Punto de la corrección)
 const productManager = new ProductManager();
+
+// Middleware para COMPARTIR productManager y io con todas las rutas
+app.use((req, res, next) => {
+    req.productManager = productManager;
+    req.io = io;
+    next();
+});
 
 // Rutas
 app.use('/', viewsRouter);
 app.use('/api/products', productsRouter);
 
-// WebSocket
+// WebSocket (utiliza la instancia única)
 io.on('connection', (socket) => {
-  console.log('Cliente conectado:', socket.id);
+    console.log('Cliente conectado:', socket.id);
 
-  // Enviar lista inicial de productos
-  socket.emit('products', productManager.getProducts());
+    // Enviar lista inicial de productos
+    socket.emit('products', productManager.getProducts());
 
-  // Escuchar creación de producto
-  socket.on('createProduct', async (productData) => {
-    try {
-      const newProduct = await productManager.addProduct(productData);
-      // Emitir a todos los clientes conectados
-      io.emit('productCreated', newProduct);
-      io.emit('products', productManager.getProducts());
-    } catch (error) {
-      socket.emit('error', { message: error.message });
-    }
-  });
+    // Escuchar creación de producto
+    socket.on('createProduct', async (productData) => {
+        try {
+            const newProduct = productManager.addProduct(productData);
+            io.emit('productCreated', newProduct);
+            io.emit('products', productManager.getProducts());
+        } catch (error) {
+            socket.emit('error', { message: error.message });
+        }
+    });
 
-  // Escuchar eliminación de producto
-  socket.on('deleteProduct', async (productId) => {
-    try {
-      await productManager.deleteProduct(productId);
-      // Emitir a todos los clientes conectados
-      io.emit('productDeleted', productId);
-      io.emit('products', productManager.getProducts());
-    } catch (error) {
-      socket.emit('error', { message: error.message });
-    }
-  });
+    // Escuchar eliminación de producto
+    socket.on('deleteProduct', async (productId) => {
+        try {
+            productManager.deleteProduct(productId);
+            io.emit('productDeleted', productId);
+            io.emit('products', productManager.getProducts());
+        } catch (error) {
+            socket.emit('error', { message: error.message });
+        }
+    });
 
-  socket.on('disconnect', () => {
-    console.log('Cliente desconectado:', socket.id);
-  });
+    socket.on('disconnect', () => {
+        console.log('Cliente desconectado:', socket.id);
+    });
 });
-
-// Función helper para pasar io a las rutas
-app.set('io', io);
 
 const PORT = 8080;
 httpServer.listen(PORT, () => {
-  console.log(`Servidor corriendo en http://localhost:${PORT}`);
+    console.log(`Servidor corriendo en http://localhost:${PORT}`);
 });
