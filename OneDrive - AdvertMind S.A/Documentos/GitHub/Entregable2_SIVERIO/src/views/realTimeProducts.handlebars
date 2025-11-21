@@ -1,0 +1,41 @@
+<h1>Productos en Tiempo Real</h1>
+
+<!-- Formulario para agregar productos -->
+<form id="productForm">
+    <h2>Agregar Nuevo Producto</h2>
+    <input type="text" id="title" placeholder="Título" required>
+    <textarea id="description" placeholder="Descripción" required></textarea>
+    <input type="number" id="price" placeholder="Precio" step="0.01" required>
+    <input type="text" id="code" placeholder="Código" required>
+    <input type="number" id="stock" placeholder="Stock" required>
+    <input type="text" id="thumbnail" placeholder="URL de imagen (opcional)">
+    <button type="submit" class="btn">Agregar Producto</button>
+</form>
+
+<!-- Lista de productos -->
+<div id="productsContainer">
+    {{#if products.length}}
+        <div class="product-list" id="productList">
+            {{#each products}}
+                <div class="product-card" data-id="{{this.id}}">
+                    <h3>{{this.title}}</h3>
+                    <p><strong>Descripción:</strong> {{this.description}}</p>
+                    <p><strong>Código:</strong> {{this.code}}</p>
+                    <p class="price">${{this.price}}</p>
+                    <p><strong>Stock:</strong> {{this.stock}}</p>
+                    {{#if this.thumbnail}}
+                        <img src="{{this.thumbnail}}" alt="{{this.title}}" style="max-width: 100%; margin-top: 10px;">
+                    {{/if}}
+                    <button class="btn btn-danger" onclick="deleteProduct({{this.id}})">Eliminar</button>
+                </div>
+            {{/each}}
+        </div>
+    {{else}}
+        <div id="productList">
+            <p>No hay productos disponibles.</p>
+        </div>
+    {{/if}}
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="/js/realTimeProducts.js"></script>
